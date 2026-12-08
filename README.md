@@ -30,6 +30,26 @@ drag the logo to rotate it by hand, release to fling it spinning.
 
 ## Install
 
+### Quick install (Linux & macOS)
+
+```
+curl -fsSL https://raw.githubusercontent.com/Rutytoi220/3dfetch/main/install.sh | sh
+```
+
+The installer detects your OS and architecture, downloads the matching release
+binary, verifies its SHA256 checksum, and installs `3dfetch` (plus a `fetch`
+alias when one does not already exist) to `~/.local/bin`.
+
+Install system-wide by running it as root or passing a prefix:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Rutytoi220/3dfetch/main/install.sh | sudo sh -s -- --prefix /usr/local
+curl -fsSL https://raw.githubusercontent.com/Rutytoi220/3dfetch/main/install.sh | sh -s -- --version v0.5.2
+```
+
+Run `install.sh --help` for all options (`--bin-dir`, `--no-verify`,
+`--no-fetch`, ...).
+
 ### From source
 
 ```
@@ -57,7 +77,9 @@ tar xf 3dfetch-linux-x86_64.tar.gz
 sudo install -m 755 3dfetch-linux-x86_64 /usr/local/bin/3dfetch
 ```
 
-There are builds for x86_64 and aarch64, with checksums in `SHA256SUMS`.
+Builds are published for Linux x86_64, aarch64, and armv7, plus macOS Intel
+and Apple Silicon, with checksums in `SHA256SUMS`. The
+[installer](#quick-install-linux--macos) picks the right one for you.
 
 ### Flatpak
 
