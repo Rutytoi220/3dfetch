@@ -150,36 +150,65 @@ download() {
   curl -fsSL --retry 3 --retry-delay 1 --proto '=https' -o "$2" "$1"
 }
 
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | awk '{print $NF}'
+  else
+    return 1
+  fi
+}
+
+# 0 = verified, 1 = mismatch, 2 = asset not listed, 3 = no SHA256 tool.
+verify_asset() {
+  expected=$(grep -E "[[:space:]]${ASSET}\$" "$1" | awk '{print $1}' | head -n 1 || true)
+  [ -n "$expected" ] || return 2
+  actual=$(sha256_of "$WORK/$ASSET") || return 3
+  [ "$actual" = "$expected" ] || return 1
+  return 0
+}
+
+download_asset() {
+  download "$BASE_URL/$ASSET$1" "$WORK/$ASSET" || \
+    die "no $ASSET asset for $VERSION. See https://github.com/$REPO/releases"
+}
+
+download_sums() {
+  download "$BASE_URL/SHA256SUMS$1" "$WORK/SHA256SUMS"
+}
+
 info "Downloading $ASSET ($VERSION)..."
-download "$BASE_URL/$ASSET" "$WORK/$ASSET" || \
-  die "no $ASSET asset for $VERSION. See https://github.com/$REPO/releases"
+download_asset ""
 
 if [ "$VERIFY" -eq 1 ]; then
-  if download "$BASE_URL/SHA256SUMS" "$WORK/SHA256SUMS"; then
-    expected=$(grep -E "[[:space:]]${ASSET}\$" "$WORK/SHA256SUMS" | awk '{print $1}' | head -n 1 || true)
-    if [ -n "$expected" ]; then
-      if command -v sha256sum >/dev/null 2>&1; then
-        actual=$(sha256sum "$WORK/$ASSET" | awk '{print $1}')
-      elif command -v shasum >/dev/null 2>&1; then
-        actual=$(shasum -a 256 "$WORK/$ASSET" | awk '{print $1}')
-      elif command -v openssl >/dev/null 2>&1; then
-        actual=$(openssl dgst -sha256 "$WORK/$ASSET" | awk '{print $NF}')
-      else
-        actual=""
-      fi
-      if [ -z "$actual" ]; then
-        warn "no SHA256 tool found; skipping verification"
-      elif [ "$actual" != "$expected" ]; then
-        die "checksum verification failed for $ASSET"
-      else
-        info "Checksum verified."
-      fi
-    else
-      warn "$ASSET is not listed in SHA256SUMS; skipping verification"
-    fi
-  else
-    warn "could not download SHA256SUMS; skipping verification"
+  if ! download_sums ""; then
+    info "Refreshing release metadata..."
+    download_sums "?cb=$(date +%s)-$$" || die "could not download SHA256SUMS"
   fi
+
+  verify_rc=0
+  verify_asset "$WORK/SHA256SUMS" || verify_rc=$?
+
+  # A replaced release asset can be served from a stale CDN copy for a while.
+  # If the checksum does not line up (or the asset is missing from the sums),
+  # retry once with a cache-buster before giving up.
+  if [ "$verify_rc" -eq 1 ] || [ "$verify_rc" -eq 2 ]; then
+    info "Refreshing checksums..."
+    download_asset "?cb=$(date +%s)-$$"
+    download_sums "?cb=$(date +%s)-$$" || die "could not download SHA256SUMS"
+    verify_rc=0
+    verify_asset "$WORK/SHA256SUMS" || verify_rc=$?
+  fi
+
+  case "$verify_rc" in
+    0) info "Checksum verified." ;;
+    1) die "checksum verification failed for $ASSET" ;;
+    2) warn "$ASSET is not listed in SHA256SUMS; skipping verification" ;;
+    3) warn "no SHA256 tool found; skipping verification" ;;
+  esac
 fi
 
 if [ -n "$BIN_DIR" ]; then
