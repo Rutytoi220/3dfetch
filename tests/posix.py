@@ -11,10 +11,16 @@ EXECUTABLE = Path(__file__).resolve().parents[1] / "fetch"
 
 
 class FetchTests(unittest.TestCase):
-    def run_fetch(self, args, home=None):
+    def run_fetch(self, args, home=None, fastfetch_config=None):
         env = os.environ.copy()
         if home:
             env["HOME"] = str(home)
+        # Pin fastfetch to its built-in logos/colors unless a test asks for a
+        # specific config, so the developer's own fastfetch config can't
+        # change what the suite expects.
+        env["FETCH_FASTFETCH_CONFIG"] = (
+            str(fastfetch_config) if fastfetch_config is not None else "none"
+        )
         return subprocess.run(
             [str(EXECUTABLE), *args], env=env, capture_output=True, timeout=10
         )
@@ -167,6 +173,26 @@ class FetchTests(unittest.TestCase):
             self.assertIn((escape + "OS").encode(), result.stdout)
             # The logo itself is painted in it too, not just the labels.
             self.assertGreater(result.stdout.count(escape.encode()), 1)
+
+    def test_logo_colors_follow_fastfetch_config(self):
+        # Logo colors set in a fastfetch config apply to the 3D logo and the
+        # labels that follow it.
+        with tempfile.TemporaryDirectory(prefix="fetch-test-") as directory:
+            home = Path(directory)
+            ff = home / "fastfetch"
+            ff.mkdir()
+            config = ff / "config.jsonc"
+            config.write_text(
+                '{"logo": {"color": {"1": "#9333ea", "2": "#6b21a8"}}}'
+            )
+            result = self.run_fetch(
+                ["--frames", "1", "--logo", "arch"], home, fastfetch_config=config
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertIn(b"\x1b[1;38;2;147;51;234mOS", result.stdout)
+            self.assertIn(b"\x1b[1;38;2;147;51;234m", result.stdout)
+            self.assertIn(b"\x1b[1;38;2;107;33;168m", result.stdout)
+            self.assertNotIn(b"\x1b[1;36m", result.stdout)
 
     def test_colorless_logo_falls_back_to_brand_color(self):
         # A custom logo without colors of its own gets the brand color, and

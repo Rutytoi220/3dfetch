@@ -69,6 +69,12 @@ Color of the labels (the "CPU:", "Memory:", etc. text). Accepts: `red`, `green`,
 
 If you leave this out, the labels take the color the logo is drawn in, so the text always matches the logo next to it. A logo without colors of its own (a custom `logo.txt`, say) falls back to the distribution's brand color — light blue on Arch, purple on Bazzite, red on Red Hat, orange on Ubuntu, green on Linux Mint — and then to the `ANSI_COLOR` hint in `/etc/os-release`. Setting `label_color` explicitly always wins.
 
+Logo colors, including the labels that follow them, come from fastfetch, so
+whatever `logo.color` override your `~/.config/fastfetch/config.jsonc` sets
+(hex values such as `#9333ea` included) applies here as well. Set
+`FETCH_FASTFETCH_CONFIG=none` to ignore the fastfetch config and use
+fastfetch's built-in defaults, or point it at another config file.
+
 ```
 truecolor=1
 ```
@@ -101,8 +107,10 @@ Shading mode. `ascii` (default) uses the character ramp. `blocks` uses 2x2 quadr
 
 ## Logo colors
 
-A logo that carries colors of its own keeps them. For logos without any (custom
-logos, unknown distributions), you can set two-tone coloring:
+A logo that carries colors of its own keeps them, 24-bit colors included: the
+logo is read from fastfetch, which honors the logo colors in your fastfetch
+config. For logos without any (custom logos, unknown distributions), you can
+set two-tone coloring:
 
 ```
 logo_outer=magenta

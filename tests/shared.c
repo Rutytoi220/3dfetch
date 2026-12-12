@@ -101,25 +101,42 @@ static void test_distro_brand_colors(void) {
 
 // The logo's main color is the one most of its cells wear, white aside.
 static void test_logo_main_color(void) {
+  logo_palette_count = 0;
+  int cyan = logo_palette_add(-1, -1, -1, "36") + 1;
+  int green = logo_palette_add(-1, -1, -1, "32") + 1;
+  int white = logo_palette_add(255, 255, 255, "38;2;255;255;255") + 1;
+
   logo_has_ansi = 1;
   logo_rows = 2;
   logo_cell_counts[0] = 4;
   logo_cell_counts[1] = 4;
   for (int c = 0; c < 4; c++) {
-    logo_cell_color[0][c] = 36;
-    logo_cell_color[1][c] = 37;
+    logo_cell_color[0][c] = cyan;
+    logo_cell_color[1][c] = white;
   }
-  CHECK(logo_main_color() == 36);
+  CHECK(logo_main_color() == cyan);
 
   // A logo painted mostly white still reports a real color when it has one.
-  logo_cell_color[0][0] = 32;
-  logo_cell_color[0][1] = 32;
-  CHECK(logo_main_color() == 32);
+  logo_cell_color[0][0] = green;
+  logo_cell_color[0][1] = green;
+  logo_cell_color[0][2] = green;
+  CHECK(logo_main_color() == green);
 
   // White only: the logo is a white silhouette.
   for (int c = 0; c < 4; c++)
-    logo_cell_color[0][c] = 37;
-  CHECK(logo_main_color() == 37);
+    logo_cell_color[0][c] = white;
+  CHECK(logo_main_color() == white);
+
+  // Two shades: the brighter one wins when both cover the logo.
+  logo_cell_counts[0] = 4;
+  logo_cell_counts[1] = 4;
+  int dark = logo_palette_add(107, 33, 168, "38;2;107;33;168") + 1;
+  int bright = logo_palette_add(147, 51, 234, "38;2;147;51;234") + 1;
+  for (int c = 0; c < 4; c++) {
+    logo_cell_color[0][c] = dark;
+    logo_cell_color[1][c] = bright;
+  }
+  CHECK(logo_main_color() == bright);
 
   // A logo without any colors of its own has no main color.
   logo_has_ansi = 0;
@@ -127,14 +144,50 @@ static void test_logo_main_color(void) {
   logo_has_ansi = 1;
 }
 
+// 24-bit logo colors (as fastfetch emits them) survive parsing and are
+// reported verbatim as label colors.
+static void test_truecolor_logo_colors(void) {
+  logo_rows = 1;
+  config_truecolor = 1;
+  strcpy(logo_data[0],
+         "\033[38;2;147;51;234m#\033[38;2;147;51;234m#"
+         "\033[1;38;2;147;51;234m#\033[0m");
+  process_logo();
+  CHECK(logo_has_ansi == 1);
+  CHECK(logo_palette_count == 1);
+  CHECK(strcmp(logo_palette[0].params, "38;2;147;51;234") == 0);
+  for (int c = 0; c < 3; c++)
+    CHECK(logo_cell_color[0][c] == 1);
+
+  label_color_set = 0;
+  set_distro_colors("arch");
+  CHECK(strcmp(label_color, "38;2;147;51;234") == 0);
+
+  // With 24-bit color off, the same logo falls back to the basic 16.
+  config_truecolor = 0;
+  process_logo();
+  CHECK(logo_palette_count == 1);
+  CHECK(strcmp(logo_palette[0].params, "35") == 0);
+  set_distro_colors("arch");
+  CHECK(strcmp(label_color, "35") == 0);
+
+  config_truecolor = -1;
+  strcpy(label_color, "35");
+}
+
 // The labels take the color the logo is drawn in.
 static void test_labels_follow_the_logo(void) {
   // A logo drawn in cyan gives cyan labels.
+  logo_palette_count = 0;
+  int cyan = logo_palette_add(-1, -1, -1, "36") + 1;
+  int green = logo_palette_add(-1, -1, -1, "32") + 1;
+  int white = logo_palette_add(255, 255, 255, "38;2;255;255;255") + 1;
+
   logo_has_ansi = 1;
   logo_rows = 1;
   logo_cell_counts[0] = 3;
   for (int c = 0; c < 3; c++)
-    logo_cell_color[0][c] = 36;
+    logo_cell_color[0][c] = cyan;
   label_color_set = 0;
   set_distro_colors("arch");
   CHECK(strcmp(label_color, "36") == 0);
@@ -144,8 +197,8 @@ static void test_labels_follow_the_logo(void) {
   logo_cell_counts[0] = 3;
   logo_cell_counts[1] = 3;
   for (int c = 0; c < 3; c++) {
-    logo_cell_color[0][c] = 32;
-    logo_cell_color[1][c] = 37;
+    logo_cell_color[0][c] = green;
+    logo_cell_color[1][c] = white;
   }
   set_distro_colors("linuxmint");
   CHECK(strcmp(label_color, "32") == 0);
@@ -246,6 +299,7 @@ int main(void) {
   test_minimal_logos();
   test_distro_brand_colors();
   test_logo_main_color();
+  test_truecolor_logo_colors();
   test_labels_follow_the_logo();
   test_label_color();
   test_os_release_color();

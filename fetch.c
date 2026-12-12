@@ -409,16 +409,88 @@ static int sysctl_int(const char *name) {
 
 #define MAX_LOGO_ROWS 64
 #define MAX_LOGO_COLS 128
+// A logo can wear more colors than the 16 ANSI ones: fastfetch (and the
+// user's fastfetch config) paints logos with 24-bit hex colors like #9333ea.
+// Store those as a small palette of SGR parameter strings, and let each cell
+// reference a palette entry instead of only a 30-37/90-97 code.
+#define MAX_LOGO_COLORS 32
+static int terminal_truecolor(void); // defined with the color helpers below
+typedef struct {
+  char params[24]; // SGR params without ESC[ and m, e.g. "38;2;147;51;234"
+  char esc[32];    // full escape, bold + params, e.g. "\033[1;38;2;147;51;234m"
+  int len;         // strlen(esc)
+  int r, g, b;     // -1 when the color is a 16/256 color code
+} logo_color_t;
+static logo_color_t logo_palette[MAX_LOGO_COLORS];
+static int logo_palette_count = 0;
 // Raw byte data
 static char logo_data[MAX_LOGO_ROWS][512];
 // Parsed per-cell codepoints
 static char logo_cells[MAX_LOGO_ROWS][MAX_LOGO_COLS][5];
 static int logo_cell_color[MAX_LOGO_ROWS]
-                          [MAX_LOGO_COLS]; // ANSI fg color per cell
+                          [MAX_LOGO_COLS]; // palette id + 1 per cell (0 = none)
 static int logo_cell_counts[MAX_LOGO_ROWS];
 static int logo_rows = 0;
 static int logo_cols = 0;
 static int logo_has_ansi = 0;
+
+// Find a palette entry by its SGR params; -1 if not seen yet.
+static int logo_palette_find(const char *params) {
+  for (int i = 0; i < logo_palette_count; i++)
+    if (strcmp(logo_palette[i].params, params) == 0)
+      return i;
+  return -1;
+}
+
+// Nearest of the 16 basic ANSI colors, for terminals/config that opt out of
+// 24-bit color.
+static int nearest_ansi16(int r, int g, int b) {
+  static const int pal[16][3] = {
+      {0, 0, 0},       {128, 0, 0},     {0, 128, 0},     {128, 128, 0},
+      {0, 0, 128},     {128, 0, 128},   {0, 128, 128},   {192, 192, 192},
+      {128, 128, 128}, {255, 0, 0},     {0, 255, 0},     {255, 255, 0},
+      {0, 0, 255},     {255, 0, 255},   {0, 255, 255},   {255, 255, 255}};
+  int best = 0, best_dist = -1;
+  for (int i = 0; i < 16; i++) {
+    int dr = r - pal[i][0], dg = g - pal[i][1], db = b - pal[i][2];
+    int dist = dr * dr + dg * dg + db * db;
+    if (best_dist < 0 || dist < best_dist) {
+      best_dist = dist;
+      best = i;
+    }
+  }
+  return best < 8 ? 30 + best : 90 + (best - 8);
+}
+
+// Add (or reuse) a palette entry; returns its index or -1 when full.
+static int logo_palette_add(int r, int g, int b, const char *params) {
+  char stored[24];
+  snprintf(stored, sizeof(stored), "%s", params);
+  // A terminal without 24-bit color gets the closest of the basic 16.
+  if (r >= 0 && !terminal_truecolor())
+    snprintf(stored, sizeof(stored), "%d", nearest_ansi16(r, g, b));
+  int id = logo_palette_find(stored);
+  if (id >= 0)
+    return id;
+  if (logo_palette_count >= MAX_LOGO_COLORS)
+    return -1;
+  logo_color_t *c = &logo_palette[logo_palette_count];
+  snprintf(c->params, sizeof(c->params), "%s", stored);
+  c->len = snprintf(c->esc, sizeof(c->esc), "\033[1;%sm", c->params);
+  c->r = r;
+  c->g = g;
+  c->b = b;
+  return logo_palette_count++;
+}
+
+// True for colors that read as white, which logos often use for highlights
+// rather than as their own color.
+static int logo_color_is_white(const logo_color_t *c) {
+  if (c->r >= 0)
+    return c->r >= 200 && c->g >= 200 && c->b >= 200;
+  int code = atoi(c->params);
+  return code == 37 || code == 97;
+}
 
 // Process a logo row: split into codepoints, extracting ANSI colors
 static void process_logo_row(int row) {
@@ -429,34 +501,63 @@ static void process_logo_row(int row) {
     // Parse ANSI escapes for color info
     if (p[0] == '\033' && p[1] == '[') {
       int i = 2;
-      // Extract foreground color from SGR params
+      // Collect SGR params (0 = an empty field), then interpret them.
+      int params[16];
+      int nparams = 0;
       int num = 0, has_num = 0;
-      while (p[i] && ((p[i] >= '0' && p[i] <= '9') || p[i] == ';')) {
-        if (p[i] >= '0' && p[i] <= '9') {
-          num = num * 10 + (p[i] - '0');
+      for (; p[i]; i++) {
+        char ch = p[i];
+        if (ch >= '0' && ch <= '9') {
+          num = num * 10 + (ch - '0');
           has_num = 1;
-        } else if (p[i] == ';') {
-          if (has_num && ((num >= 30 && num <= 37) || num == 39 ||
-                          (num >= 90 && num <= 97)))
-            cur_color = num;
-          if (has_num && num == 1)
-            ; // bold flag — ignored; colors are always output bold
-          if (has_num && (num == 0 || num == 22))
-            cur_color = 0;
+        } else if (ch == ';') {
+          if (nparams < 16)
+            params[nparams++] = has_num ? num : 0;
           num = 0;
           has_num = 0;
+        } else {
+          break;
         }
-        i++;
       }
-      if (has_num &&
-          ((num >= 30 && num <= 37) || num == 39 || (num >= 90 && num <= 97)))
-        cur_color = num;
-      if (has_num && num == 0)
-        cur_color = 0;
+      if (p[i] == 'm') {
+        if (nparams < 16)
+          params[nparams++] = has_num ? num : 0;
+        i++;
+        for (int k = 0; k < nparams; k++) {
+          int v = params[k];
+          if (v == 0 || v == 22 || v == 39) {
+            cur_color = 0;
+          } else if (v == 1) {
+            ; // bold flag — ignored; colors are always output bold
+          } else if ((v >= 30 && v <= 37) || (v >= 90 && v <= 97)) {
+            char ps[8];
+            snprintf(ps, sizeof(ps), "%d", v);
+            int id = logo_palette_add(-1, -1, -1, ps);
+            cur_color = id >= 0 ? id + 1 : 0;
+          } else if (v == 38 && k + 1 < nparams) {
+            if (params[k + 1] == 5 && k + 2 < nparams) {
+              char ps[16];
+              snprintf(ps, sizeof(ps), "38;5;%d", params[k + 2]);
+              int id = logo_palette_add(-1, -1, -1, ps);
+              cur_color = id >= 0 ? id + 1 : 0;
+              k += 2;
+            } else if (params[k + 1] == 2 && k + 4 < nparams) {
+              // 24-bit hex color from fastfetch / the fastfetch config
+              int r = params[k + 2], g = params[k + 3], b = params[k + 4];
+              char ps[24];
+              snprintf(ps, sizeof(ps), "38;2;%d;%d;%d", r, g, b);
+              int id = logo_palette_add(r, g, b, ps);
+              cur_color = id >= 0 ? id + 1 : 0;
+              k += 4;
+            }
+          }
+        }
+        p += i;
+        continue;
+      }
+      // Not an SGR escape (cursor move and friends): skip it entirely.
       if (p[i])
         i++;
-      if (cur_color > 0)
-        logo_has_ansi = 1;
       p += i;
       continue;
     }
@@ -467,6 +568,8 @@ static void process_logo_row(int row) {
     memcpy(logo_cells[row][col], p, actual);
     logo_cells[row][col][actual] = '\0';
     logo_cell_color[row][col] = cur_color;
+    if (cur_color > 0)
+      logo_has_ansi = 1;
     col++;
     p += actual;
   }
@@ -478,6 +581,8 @@ static void process_logo_row(int row) {
 // Process all loaded logo rows
 static void process_logo(void) {
   logo_cols = 0;
+  logo_palette_count = 0;
+  logo_has_ansi = 0;
   for (int r = 0; r < logo_rows; r++)
     process_logo_row(r);
 }
@@ -661,11 +766,10 @@ static int is_cursor_escape(const char *p) {
   return (p[i] && p[i] != 'm');
 }
 
-// Try loading a logo from fastfetch colored output
-static int load_logo_ff_colored(const char *name) {
-  char cmd[256];
-  snprintf(cmd, sizeof(cmd),
-           "fastfetch -c none -l %s -s break --pipe false 2>/dev/null", name);
+// Try loading a logo from fastfetch colored output. `cmd` is the full
+// fastfetch invocation; the output is the logo plus a break separator, and
+// the logo ends at the first line carrying a cursor movement.
+static int load_logo_ff_colored_cmd(const char *cmd) {
   FILE *fp = popen(cmd, "r");
   if (!fp)
     return 0;
@@ -767,6 +871,35 @@ static int load_logo_ff_plain(const char *name) {
   while (logo_rows > 0 && logo_data[logo_rows - 1][0] == '\0')
     logo_rows--;
   return logo_rows > 0;
+}
+
+// Load a colored logo from fastfetch. The user's own fastfetch config is
+// honored first, so a logo recolored there (say Arch's light blue turned
+// purple, or any other --logo-color-* in config.jsonc) shows up in 3dfetch
+// with the same colors. Without a config, fastfetch's built-in defaults are
+// used, same as before.
+static int load_logo_ff_colored(const char *name) {
+  char cmd[256];
+  // FETCH_FASTFETCH_CONFIG=none pins fastfetch's built-in defaults instead of
+  // the user's config; a path makes 3dfetch read that config instead.
+  const char *cfg = getenv("FETCH_FASTFETCH_CONFIG");
+  if (cfg && *cfg) {
+    snprintf(cmd, sizeof(cmd),
+             "fastfetch -c %s -l %s -s break --pipe false 2>/dev/null", cfg,
+             name);
+    return load_logo_ff_colored_cmd(cmd);
+  }
+
+  // The user's own config wins, so its logo colors show up here too.
+  snprintf(cmd, sizeof(cmd),
+           "fastfetch -l %s -s break --pipe false 2>/dev/null", name);
+  if (load_logo_ff_colored_cmd(cmd))
+    return 1;
+
+  logo_rows = 0;
+  snprintf(cmd, sizeof(cmd),
+           "fastfetch -c none -l %s -s break --pipe false 2>/dev/null", name);
+  return load_logo_ff_colored_cmd(cmd);
 }
 
 static int load_logo_fastfetch(const char *name) {
@@ -4361,36 +4494,76 @@ static void set_logo_rgb(int r, int g, int b, int fallback) {
   color_inner = "\033[1;37m";
 }
 
-// The logo's main color: the color most of its cells wear. White is skipped,
-// since logos often pick parts of themselves out in white rather than
-// painting the whole shape in it.
+// Rough brightness of a palette entry, used to pick the logo's lead color.
+static int logo_color_luma(const logo_color_t *c) {
+  if (c->r >= 0)
+    return (c->r * 299 + c->g * 587 + c->b * 114) / 1000;
+  int code = atoi(c->params);
+  if (code >= 90 && code <= 97)
+    return 200;
+  if (code >= 30 && code <= 37)
+    return 120;
+  // 256-color: treat the bright half of the cube as bright.
+  const char *semi = strrchr(c->params, ';');
+  int n = semi ? atoi(semi + 1) : 0;
+  return n >= 8 ? 200 : 120;
+}
+
+// The logo's main color: the color most of its cells wear, preferring the
+// brighter variant when two shades are used side by side (fastfetch's logos
+// pair a base color with a highlight, e.g. #9333ea over #6b21a8). White is
+// skipped, since logos often pick parts of themselves out in white rather
+// than painting the whole shape in it. Returns a palette id + 1, or 0.
 static int logo_main_color(void) {
   if (!logo_has_ansi)
     return 0;
-  int counts[128];
+  int counts[MAX_LOGO_COLORS];
   memset(counts, 0, sizeof(counts));
   for (int r = 0; r < logo_rows; r++) {
     for (int c = 0; c < logo_cell_counts[r]; c++) {
-      int color = logo_cell_color[r][c];
-      if (color > 0 && color < 128 && color != 37 && color != 97)
-        counts[color]++;
+      int id = logo_cell_color[r][c];
+      if (id > 0 && id <= logo_palette_count &&
+          !logo_color_is_white(&logo_palette[id - 1]))
+        counts[id - 1]++;
     }
   }
-  int best = 0, best_count = 0;
-  for (int color = 30; color < 128; color++) {
-    if (counts[color] > best_count) {
-      best_count = counts[color];
-      best = color;
+  int max_count = 0;
+  for (int i = 0; i < logo_palette_count; i++)
+    if (counts[i] > max_count)
+      max_count = counts[i];
+  int best = 0, best_luma = -1;
+  for (int i = 0; i < logo_palette_count; i++) {
+    // Only consider shades that cover a real share of the logo.
+    if (counts[i] == 0 || counts[i] * 2 < max_count)
+      continue;
+    int luma = logo_color_luma(&logo_palette[i]);
+    if (luma > best_luma) {
+      best_luma = luma;
+      best = i + 1;
     }
   }
   if (best)
     return best;
   // Nothing but white: the logo is a white silhouette.
   for (int r = 0; r < logo_rows; r++)
-    for (int c = 0; c < logo_cell_counts[r]; c++)
-      if (logo_cell_color[r][c] == 37 || logo_cell_color[r][c] == 97)
-        return 37;
+    for (int c = 0; c < logo_cell_counts[r]; c++) {
+      int id = logo_cell_color[r][c];
+      if (id > 0 && id <= logo_palette_count &&
+          logo_color_is_white(&logo_palette[id - 1]))
+        return id;
+    }
   return 0;
+}
+
+// Write a palette color into an SGR params string ("36", "38;5;200" or
+// "38;2;r;g;b").
+static void logo_color_params(int id, char *out, size_t out_len) {
+  if (id <= 0 || id > logo_palette_count) {
+    if (out_len)
+      out[0] = '\0';
+    return;
+  }
+  snprintf(out, out_len, "%s", logo_palette[id - 1].params);
 }
 
 // Pick the label color from the ANSI_COLOR hint in an os-release file. Used
@@ -4447,9 +4620,10 @@ static void set_distro_colors(const char *distro) {
   int main_color = logo_main_color();
 
   if (main_color) {
-    // The logo knows its color, so the labels take it as it is.
+    // The logo knows its color, so the labels take it as it is — including
+    // 24-bit colors coming from the user's fastfetch config.
     if (!label_color_set)
-      snprintf(label_color, sizeof(label_color), "%d", main_color);
+      logo_color_params(main_color, label_color, sizeof(label_color));
   } else if (brand) {
     // A logo without colors of its own gets painted in the brand color, and
     // the labels go along with it.
@@ -5122,10 +5296,24 @@ int main(int argc, char **argv) {
     int left_padding;
     get_alignment_padding(&top_padding, &left_padding);
 
+    int inner_len = strlen(color_inner);
+    int outer_len = strlen(color_outer);
+    // The logo colors can be a full 24-bit escape, which is longer than a
+    // basic one, so the row loop has to leave room for them.
+    int cell_headroom = outer_len > inner_len ? outer_len : inner_len;
+    if (cell_headroom < 8)
+      cell_headroom = 8;
+    for (int ci = 0; ci < logo_palette_count; ci++)
+      if (logo_palette[ci].len > cell_headroom)
+        cell_headroom = logo_palette[ci].len;
+    cell_headroom += 2; // the glyph itself
+
     // Batch entire frame into a single write (reuse buffer across frames)
     static char *out_buf = NULL;
     static size_t out_cap = 0;
-    size_t need = (render_height + stacked_info_rows + 2) * (2048u + left_padding) + 64 + top_padding;
+    size_t need = (render_height + stacked_info_rows + 2) *
+                      (2048u + left_padding + MAX_LOGO_COLS * (size_t)cell_headroom) +
+                  64 + top_padding;
     if (need > out_cap) {
       free(out_buf);
       out_buf = malloc(need);
@@ -5143,18 +5331,6 @@ int main(int argc, char **argv) {
     // Pre-formatted reset + newline sequences
     const char reset_seq[] = "\033[0m";
     const char clr_seq[] = "\033[K";
-
-    // Pre-formatted common ANSI color escape prefix: \033[1;XXm
-    // c is in 30-37 or 90-97, pre-encode the 6-byte prefix (cached across frames)
-    static char ansi_tbl[128][8];
-    static int ansi_len[128];
-    int inner_len = strlen(color_inner);
-    int outer_len = strlen(color_outer);
-    // The logo colors can be a full 24-bit escape, which is longer than a
-    // basic one, so the row loop has to leave room for them.
-    int cell_headroom = outer_len > inner_len ? outer_len : inner_len;
-    if (cell_headroom < 8)
-      cell_headroom = 8;
 
     if (top_padding > 0) {
       memset(p, '\n', top_padding);
@@ -5234,14 +5410,12 @@ int main(int argc, char **argv) {
             *p++ = ' ';
           } else {
             if (c != prev_color) {
-              if (logo_has_ansi && c > 0 && c < 128) {
-                // Build ANSI escape lazily on first use
-                if (!ansi_len[c]) {
-                  ansi_len[c] = snprintf(ansi_tbl[c], sizeof(ansi_tbl[c]),
-                                         "\033[1;%dm", c);
-                }
-                memcpy(p, ansi_tbl[c], ansi_len[c]);
-                p += ansi_len[c];
+              if (logo_has_ansi && c > 0 && c <= logo_palette_count) {
+                // The palette entry already holds the full escape, bold
+                // included, so 24-bit logo colors survive intact.
+                const logo_color_t *lc = &logo_palette[c - 1];
+                memcpy(p, lc->esc, lc->len);
+                p += lc->len;
               } else {
                 const char *cs = (c == 1) ? color_inner : color_outer;
                 int clen = (c == 1) ? inner_len : outer_len;

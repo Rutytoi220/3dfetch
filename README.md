@@ -4,6 +4,28 @@ A donut.c-inspired fetch tool that spins your distro logo in 3D with live-updati
 
 ![demo](demo.gif)
 
+## Install
+
+```
+curl -fsSL https://raw.githubusercontent.com/Rutytoi220/3dfetch/main/install.sh | sh
+```
+
+Or build from source:
+
+```
+git clone https://github.com/Rutytoi220/3dfetch
+cd 3dfetch
+make
+sudo make install
+```
+
+`PREFIX=~/.local make install` if you don't want it system-wide. Both
+commands, `fetch` and `3dfetch`, point at the same program.
+
+That's the short version. Prebuilt binaries, Flatpak, Homebrew, the AUR
+package, Nix, and the rest are under
+[install options](#install-options).
+
 Takes any ASCII/Unicode distro logo, turns each character into a point cloud
 based on its visual density, and renders it as a rotating 3D relief with
 Blinn-Phong shading. System info is gathered natively with no external
@@ -28,7 +50,7 @@ Press any key to stop. The keypress passes through to the shell, so it
 works as a startup fetch. Ctrl-C works too (but is less cool). Click and
 drag the logo to rotate it by hand, release to fling it spinning.
 
-## Install
+## Install options
 
 ### Quick install (Linux & macOS)
 
@@ -49,24 +71,6 @@ curl -fsSL https://raw.githubusercontent.com/Rutytoi220/3dfetch/main/install.sh 
 
 Run `install.sh --help` for all options (`--bin-dir`, `--no-verify`,
 `--no-fetch`, ...).
-
-### From source
-
-```
-git clone https://github.com/Rutytoi220/3dfetch
-cd 3dfetch
-make
-sudo make install
-```
-
-`PREFIX=~/.local make install` if you don't want it system-wide.
-
-This installs two commands, `fetch` and `3dfetch`. They are the same
-program, so you can launch it with whichever name you prefer:
-
-```
-3dfetch
-```
 
 ### Prebuilt binaries
 
@@ -156,13 +160,29 @@ its own colors:
 ```
 
 On Arch that means the text is the same bright blue as the logo, on Bazzite
-the same purple, on Linux Mint the same green, and so on. A logo that
-carries no colors of its own (a custom `logo.txt`, say) falls back to the
-distribution's brand color, and then to the `ANSI_COLOR` hint in
-`/etc/os-release`.
+the same purple, on Linux Mint the same green, and so on — unless your
+fastfetch config recolors the logo, in which case 3dfetch uses that color
+for the text too. A logo that carries no colors of its own (a custom
+`logo.txt`, say) falls back to the distribution's brand color, and then to
+the `ANSI_COLOR` hint in `/etc/os-release`.
+
+Logo colors come from fastfetch itself, so 3dfetch honors the same
+`~/.config/fastfetch/config.jsonc` you use for fastfetch. Recolor the logo
+there once — 24-bit colors included — and it shows up the same in 3dfetch:
+
+```jsonc
+"logo": {
+  "color": {
+    "1": "#9333ea",
+    "2": "#6b21a8"
+  }
+}
+```
 
 Set `label_color` in your config to override the label color, or
-`truecolor=0` if your terminal can't do 24-bit color.
+`truecolor=0` if your terminal can't do 24-bit color. Logo colors are read
+from fastfetch; `FETCH_FASTFETCH_CONFIG=none` ignores that config and uses
+fastfetch's built-in defaults.
 
 <details>
 <summary><h2>Package managers</h2></summary>
@@ -213,7 +233,9 @@ Custom logos: [docs/custom-logos.md](docs/custom-logos.md)
 
 By default it auto-detects your distro and grabs the logo from fastfetch
 (if installed) with its original per-character colors preserved. Works with
-any of fastfetch's 500+ distro logos!
+any of fastfetch's 500+ distro logos! Your fastfetch config is honored too,
+so any `logo.color` override (1–9) — 24-bit hex values included — applies to
+the 3D logo and the info labels.
 
 You can also specify one directly:
 
