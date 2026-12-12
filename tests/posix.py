@@ -11,10 +11,12 @@ EXECUTABLE = Path(__file__).resolve().parents[1] / "fetch"
 
 
 class FetchTests(unittest.TestCase):
-    def run_fetch(self, args, home=None, fastfetch_config=None):
+    def run_fetch(self, args, home=None, fastfetch_config=None, path=None):
         env = os.environ.copy()
         if home:
             env["HOME"] = str(home)
+        if path is not None:
+            env["PATH"] = str(path) + os.pathsep + env.get("PATH", "")
         # Pin fastfetch to its built-in logos/colors unless a test asks for a
         # specific config, so the developer's own fastfetch config can't
         # change what the suite expects.
@@ -176,9 +178,19 @@ class FetchTests(unittest.TestCase):
 
     def test_logo_colors_follow_fastfetch_config(self):
         # Logo colors set in a fastfetch config apply to the 3D logo and the
-        # labels that follow it.
+        # labels that follow it. fastfetch itself isn't needed: a stub stands
+        # in and records the arguments 3dfetch passes it.
         with tempfile.TemporaryDirectory(prefix="fetch-test-") as directory:
             home = Path(directory)
+            bin_dir = home / "bin"
+            bin_dir.mkdir()
+            stub = bin_dir / "fastfetch"
+            stub.write_text(
+                "#!/bin/sh\n"
+                'echo "$@" > "$HOME/ff-args"\n'
+                "printf '\\033[38;2;147;51;234m#\\033[38;2;107;33;168m#\\033[0m\\n'\n"
+            )
+            stub.chmod(0o755)
             ff = home / "fastfetch"
             ff.mkdir()
             config = ff / "config.jsonc"
@@ -186,13 +198,21 @@ class FetchTests(unittest.TestCase):
                 '{"logo": {"color": {"1": "#9333ea", "2": "#6b21a8"}}}'
             )
             result = self.run_fetch(
-                ["--frames", "1", "--logo", "arch"], home, fastfetch_config=config
+                ["--frames", "1", "--logo", "arch"],
+                home,
+                fastfetch_config=config,
+                path=bin_dir,
             )
             self.assertEqual(result.returncode, 0)
             self.assertIn(b"\x1b[1;38;2;147;51;234mOS", result.stdout)
-            self.assertIn(b"\x1b[1;38;2;147;51;234m", result.stdout)
+            self.assertGreater(
+                result.stdout.count(b"\x1b[1;38;2;147;51;234m"), 1
+            )
             self.assertIn(b"\x1b[1;38;2;107;33;168m", result.stdout)
             self.assertNotIn(b"\x1b[1;36m", result.stdout)
+            # The config path reaches fastfetch via `-c`.
+            args = (home / "ff-args").read_text()
+            self.assertIn(str(config), args)
 
     def test_colorless_logo_falls_back_to_brand_color(self):
         # A custom logo without colors of its own gets the brand color, and
